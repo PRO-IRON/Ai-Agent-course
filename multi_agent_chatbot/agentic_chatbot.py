@@ -50,7 +50,7 @@ async def stream_reply(message: cl.Message):
             and event.data.item.type == "function_call"
             and len(event.data.item.arguments) > 0
         ):
-            with cl.Step(name=f"{event.data.item.name}", type="tool") as step:
+            async with cl.Step(name=f"{event.data.item.name}", type="tool") as step:
                 step.input = event.data.item.arguments
                 print(
                     f"\nTool call: {

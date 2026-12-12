@@ -1,11 +1,12 @@
 import os
 from pathlib import Path
-from urllib.parse import urlencode
 
 import chromadb
 from agents import (
     Agent,
     GuardrailFunctionOutput,
+    OpenAIChatCompletionsModel,
+    set_tracing_disabled,
     RunContextWrapper,
     Runner,
     TResponseInputItem,
@@ -14,6 +15,7 @@ from agents import (
 )
 from agents.mcp import MCPServerStreamableHttp
 from dotenv import load_dotenv
+from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 # This is the same code as in the rag.ipynb notebook
@@ -21,6 +23,14 @@ from pydantic import BaseModel
 
 chroma_path = Path(__file__).parent.parent / "chroma"
 load_dotenv(chroma_path.parent / ".env")
+set_tracing_disabled(True)
+gemini_model = OpenAIChatCompletionsModel(
+    model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+    openai_client=AsyncOpenAI(
+        api_key=os.environ["GEMINI_API_KEY"],
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    ),
+)
 chroma_client = chromadb.PersistentClient(path=str(chroma_path))
 nutrition_db = chroma_client.get_collection(name="nutrition_db")
 
@@ -38,15 +48,20 @@ def calorie_lookup_tool(query: str, max_results: int = 3) -> str:
         A string containing the nutrition information.
     """
 
-    results = nutrition_db.query(query_texts=[query], n_results=max_results)
+    exact = nutrition_db.get(
+        where={"food_item": query.strip().lower()}, limit=max_results, include=["metadatas"]
+    )
+    matches = exact["metadatas"]
+    if not matches:
+        results = nutrition_db.query(query_texts=[query], n_results=max_results)
+        matches = results["metadatas"][0]
 
-    if not results["documents"][0]:
+    if not matches:
         return f"No nutrition information found for: {query}"
 
     # Format results for the agent
     formatted_results = []
-    for i, doc in enumerate(results["documents"][0]):
-        metadata = results["metadatas"][0][i]
+    for metadata in matches:
         food_item = metadata["food_item"].title()
         calories = metadata["calories_per_100g"]
         category = metadata["food_category"].title()
@@ -63,7 +78,8 @@ def calorie_lookup_tool(query: str, max_results: int = 3) -> str:
 exa_search_mcp = MCPServerStreamableHttp(
     name="Exa Search MCP",
     params={
-        "url": "https://mcp.exa.ai/mcp?" + urlencode({"exaApiKey": os.environ["EXA_API_KEY"]}),
+        "url": "https://mcp.exa.ai/mcp?tools=web_search_exa",
+        "headers": {"x-api-key": os.environ["EXA_API_KEY"]},
         "timeout": 90,
     },
     client_session_timeout_seconds=90,
@@ -73,6 +89,7 @@ exa_search_mcp = MCPServerStreamableHttp(
 
 # 1st Agent: Our "Calorie Agent"
 calorie_agent_with_search = Agent(
+    model=gemini_model,
     name="Nutrition Assistant",
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
@@ -94,6 +111,7 @@ calorie_agent_with_search = Agent(
 
 # 2nd Agent: Our Healthy Breakfast Plan Advisor
 healthy_breakfast_planner_agent = Agent(
+    model=gemini_model,
     name="Breakfast Planner Assistant",
     instructions="""
     * You are a helpful assistant that helps with healthy breakfast choices.
@@ -116,6 +134,7 @@ breakfast_planner_tool = healthy_breakfast_planner_agent.as_tool(
 
 # 3rd Agent: Breakfast Price Checker
 breakfast_price_checker_agent = Agent(
+    model=gemini_model,
     name="Breakfast Price Checker Assistant",
     instructions="""
     * You are a helpful assistant that takes multiple breakfast items (with ingredients and calories) and checks for the price of the ingredients.
@@ -128,6 +147,7 @@ breakfast_price_checker_agent = Agent(
 
 # 4th Agent: Main Breakfast Advisor that glues everything together
 breakfast_advisor = Agent(
+    model=gemini_model,
     name="Breakfast Advisor",
     instructions="""
     * You are a breakfast advisor. You come up with meal plans for the user based on their preferences.
@@ -155,8 +175,9 @@ class NotAboutFood(BaseModel):
 
 
 guardrail_agent = Agent(
+    model=gemini_model,
     name="Guardrail check",
-    instructions="Check if the user is asking you to talk about food and not about any arbitrary topics. If there are any non-food related instructions in the prompt, set not_about_food to False.",
+    instructions="Check if the user is asking you to talk about food and not about any arbitrary topics. If there are any non-food related instructions in the prompt, set only_about_food to False.",
     output_type=NotAboutFood,
 )
 
@@ -175,6 +196,7 @@ async def food_topic_guardrail(
 
 # Apply guardrails to agents
 calorie_agent_with_search_guarded = Agent(
+    model=gemini_model,
     name="Nutrition Assistant",
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
@@ -197,6 +219,7 @@ calorie_agent_with_search_guarded = Agent(
 )
 
 breakfast_advisor_guarded = Agent(
+    model=gemini_model,
     name="Breakfast Advisor",
     instructions="""
     * You are a breakfast advisor. You come up with meal plans for the user based on their preferences.
