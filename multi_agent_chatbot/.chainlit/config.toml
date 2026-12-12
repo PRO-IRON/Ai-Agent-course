@@ -1,0 +1,7 @@
+[UI]
+name = "Nutrition Helper"
+default_theme = "light"
+logo_file_url = "https://static.thenounproject.com/png/3468363-512.png"
+
+[meta]
+generated_by = "2.8.0"

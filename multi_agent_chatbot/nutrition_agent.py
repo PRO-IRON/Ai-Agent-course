@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from urllib.parse import urlencode
 
 import chromadb
 from agents import (
@@ -12,12 +13,14 @@ from agents import (
     input_guardrail,
 )
 from agents.mcp import MCPServerStreamableHttp
+from dotenv import load_dotenv
 from pydantic import BaseModel
 
 # This is the same code as in the rag.ipynb notebook
 
 
 chroma_path = Path(__file__).parent.parent / "chroma"
+load_dotenv(chroma_path.parent / ".env")
 chroma_client = chromadb.PersistentClient(path=str(chroma_path))
 nutrition_db = chroma_client.get_collection(name="nutrition_db")
 
@@ -60,7 +63,7 @@ def calorie_lookup_tool(query: str, max_results: int = 3) -> str:
 exa_search_mcp = MCPServerStreamableHttp(
     name="Exa Search MCP",
     params={
-        "url": f"https://mcp.exa.ai/mcp?{os.environ.get('EXA_API_KEY')}",
+        "url": "https://mcp.exa.ai/mcp?" + urlencode({"exaApiKey": os.environ["EXA_API_KEY"]}),
         "timeout": 90,
     },
     client_session_timeout_seconds=90,

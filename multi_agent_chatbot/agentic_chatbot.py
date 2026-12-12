@@ -1,28 +1,35 @@
+import asyncio
 import os
 
 import chainlit as cl
-import dotenv
 from agents import InputGuardrailTripwireTriggered, Runner, SQLiteSession
-from nutrition_agent import exa_search_mcp, nutrition_agent
+from nutrition_agent import breakfast_advisor_guarded, exa_search_mcp
 from openai.types.responses import ResponseTextDeltaEvent
 
-dotenv.load_dotenv()
+# The course agents share one MCP client. One request owns its connection at a time.
+exa_connection_lock = asyncio.Lock()
 
 
 @cl.on_chat_start
 async def on_chat_start():
-    session = SQLiteSession("conversation_history")
+    session = SQLiteSession(cl.user_session.get("id"))
     cl.user_session.set("agent_session", session)
-    # This is the only change in this file compared to the chatbot/agentic_chatbot.py file
-    await exa_search_mcp.connect()
 
 
 @cl.on_message
 async def on_message(message: cl.Message):
+    try:
+        async with exa_connection_lock, exa_search_mcp:
+            await stream_reply(message)
+    except InputGuardrailTripwireTriggered:
+        await cl.Message(content="Please ask about food, nutrition, or breakfast planning.").send()
+
+
+async def stream_reply(message: cl.Message):
     session = cl.user_session.get("agent_session")
 
     result = Runner.run_streamed(
-        nutrition_agent,
+        breakfast_advisor_guarded,
         message.content,
         session=session,
     )
